@@ -411,6 +411,8 @@ body.hud-hidden .hud-layer {
 @media (prefers-reduced-motion: reduce) {
   .greeting-stage, .greeting-stage::after { transition: none; animation: none; }
 }
+/* Preserve selectable, accessible fallback text without drawing it over the 3D letters. */
+body.particle-greeting .greeting-stage { clip-path: inset(50%); }
 body.scene-unavailable .greeting-stage {
   inset: 50% auto auto 50%; width: max-content; max-width: 90vw;
   margin: 0; transform: translate(-50%, -50%);
@@ -1441,7 +1443,7 @@ window.AstralShaders = (function () {
     layout(location = 0) in vec3  aPos;
     layout(location = 1) in vec4  aColor;     // rgb = HDR color, a = base opacity
     layout(location = 2) in float aSize;      // world-space size
-    layout(location = 3) in float aType;      // 0:stardust, 1:diamondPrism, 2:starburst, 3:snowflake, 4:haloRing, 5:ribbon, 6:crownStar, 7:crescentMoon, 8:iceLotus, 9:crystalDrop
+    layout(location = 3) in float aType;      // 0:stardust, 1:diamondPrism, 2:starburst, 3:snowflake, 4:haloRing, 5:ribbon, 6:crownStar, 7:crescentMoon, 8:iceLotus, 9:crystalDrop, 10:letterGrain
     layout(location = 4) in float aPhase;
 
     uniform mat4  uViewProj;
@@ -1476,7 +1478,7 @@ window.AstralShaders = (function () {
         pos.x += ripple;
         pos.y = -pos.y * 0.56;
         float heightFade = exp(-abs(pos.y) * 0.22);
-        alphaScale = 0.34 * heightFade;
+        alphaScale = (aType > 9.5 ? .14 : .34) * heightFade;
         sizeScale = 1.24 + abs(pos.y) * 0.07;
       }
 
@@ -1487,7 +1489,7 @@ window.AstralShaders = (function () {
       float projSize = aSize * uResolution.y * 0.85 * invW * sizeScale;
 
       float maxPt = (aType > 5.5 && aType < 6.5) ? 230.0 * uPixelRatio : 78.0 * uPixelRatio;
-      gl_PointSize = clamp(projSize, 1.15 * uPixelRatio, maxPt);
+      gl_PointSize = clamp(projSize, (aType > 9.5 ? 1.54 : 1.15) * uPixelRatio, maxPt);
 
       vColor = vec4(aColor.rgb, aColor.a * alphaScale);
       vType = aType;
@@ -1660,6 +1662,9 @@ window.AstralShaders = (function () {
         alpha = (dropMask * 0.52 + dropEdge + thread + dewCore + aura) * edgeMask;
         col = col * (0.86 + dropMask * 0.45 + dropEdge * 0.55) + vec3(1.25, 1.30, 1.42) * (dewCore * 0.62 + dropEdge * 0.30);
 
+      } else {
+        // Broad, crisp grain cores keep the thin calligraphic strokes connected.
+        alpha = 1.0 - smoothstep(0.49, 0.95, r);
       }
 
       if (vReflectMask > 0.5) {
@@ -2476,6 +2481,7 @@ window.AstralEngine = (function () {
       this._initGL();
       this._buildStaticSystems();
       this._buildYearConstellation(this.yearText);
+      this.wishMasks = [];
       this._initEvents();
       this.resize();
     }
@@ -2528,6 +2534,30 @@ window.AstralEngine = (function () {
       const S = window.AstralShaders;
       this.progSky = this._createProgram(S.QUAD_VS, S.SKY_LAKE_FS);
       this.progParticle = this._createProgram(S.PARTICLE_VS, S.PARTICLE_FS);
+      // A thin glyph core, on the same 3D plane as the stardust, preserves fine strokes.
+      this.progWishInk = this._createProgram(`#version 300 es
+        precision highp float;
+        uniform mat4 uVP;
+        uniform vec3 uCenter;
+        uniform vec3 uRight;
+        uniform vec2 uSize;
+        out vec2 uv;
+        void main() {
+          uv = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+          vec2 q = (uv - .5) * uSize;
+          gl_Position = uVP * vec4(uCenter + uRight * q.x + vec3(0., -q.y, 0.), 1.);
+        }`, `#version 300 es
+        precision highp float;
+        uniform sampler2D uInk;
+        uniform float uFade;
+        in vec2 uv;
+        out vec4 fragColor;
+        void main() {
+          vec4 ink = texture(uInk, uv);
+          fragColor = vec4(ink.rgb, ink.a * uFade);
+        }`);
+      this.uWishInk = this._getUniforms(this.progWishInk,['uVP','uCenter','uRight','uSize','uInk','uFade']);
+      this.wishTextures = [];
       this.progBright = this._createProgram(S.QUAD_VS, S.BRIGHT_PASS_FS);
       this.progBlur = this._createProgram(S.QUAD_VS, S.BLUR_FS);
       this.progComposite = this._createProgram(S.QUAD_VS, S.COMPOSITE_FS);
@@ -2995,6 +3025,118 @@ window.AstralEngine = (function () {
           }
         }
       }
+    }
+
+    setWishText(to, title, body, from) {
+      const bodyLines = (compact) => compact ? body.flatMap(line => {
+        if (line === '希望你在这个冬天有一段美好的回忆，') return ['希望你在这个冬天', '有一段美好的回忆，'];
+        if (line === '祝愿你的未来万事顺遂、平安喜乐。') return ['祝愿你的未来', '万事顺遂、平安喜乐。'];
+        const chars = Array.from(line);
+        const lines = [];
+        while (chars.length > 10) {
+          const n = /[，。！、]/.test(chars[10]) ? 11 : 10;
+          lines.push(chars.splice(0, n).join(''));
+        }
+        if (chars.length) lines.push(chars.join(''));
+        return lines;
+      }) : body;
+      const gl = this.gl;
+      for (const entry of this.wishTextures) gl.deleteTexture(entry.tex);
+      this.wishTextures = [];
+      this.wishMasks = [false, true].map(compact => {
+        const rows = [];
+        if (to) rows.push({text: to, size: 57, line: 74, gold: 2});
+        rows.push({text: title, size: compact ? 69 : 81, line: compact ? 85 : 102, gold: 1});
+        for (const text of bodyLines(compact)) rows.push({text, size: 51, line: compact ? 62 : 67, gold: 0});
+        if (from) rows.push({text: from, size: 45, line: 61, gold: 2});
+        const canvas = document.createElement('canvas');
+        canvas.width = compact ? 580 : 855;
+        canvas.height = rows.reduce((h, row) => h + row.line, 10);
+        const ctx = canvas.getContext('2d', {willReadFrequently:true});
+        const inkCanvas = document.createElement('canvas');
+        inkCanvas.width = canvas.width; inkCanvas.height = canvas.height;
+        const ink = inkCanvas.getContext('2d');
+        ink.textBaseline = 'middle'; ink.lineJoin = 'round';
+        const inkColors = ['#c4baab', '#cbb899', '#c69e65'];
+        const rng = createRNG(1225);
+        const points = [];
+        let at = 5;
+        for (const row of rows) {
+          ctx.clearRect(0, at, canvas.width, row.line);
+          ctx.font = `${row.size}px "Noel Brush", "Kaiti SC", KaiTi, serif`;
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = ctx.strokeStyle = '#fff';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 1.1;
+          const y = at + row.line / 2;
+          ctx.strokeText(row.text, 9, y, canvas.width - 18);
+          ctx.fillText(row.text, 9, y, canvas.width - 18);
+          ink.font = ctx.font;
+          ink.strokeStyle = '#030712'; ink.lineWidth = compact ? 7 : 5;
+          ink.strokeText(row.text, 9, y, canvas.width - 18);
+          ink.fillStyle = inkColors[row.gold];
+          ink.fillText(row.text, 9, y, canvas.width - 18);
+          const pixels = ctx.getImageData(0, at, canvas.width, row.line).data;
+          const step = compact ? 2 : 2.5;
+          for (let py = 0; py < row.line; py += step) {
+            for (let px = 0; px < canvas.width; px += step) {
+              const ix = Math.min(canvas.width-1, Math.floor(px + rng() * step));
+              const iy = Math.min(row.line-1, Math.floor(py + rng() * step));
+              const coverage = pixels[(iy * canvas.width + ix) * 4 + 3] / 255;
+              if (coverage < .15) continue;
+              const phase = rng() * 6.283;
+              points.push({x:(ix - canvas.width / 2) / canvas.width,
+                y:(canvas.height / 2 - (at + iy)) / canvas.width,
+                coverage, gold:row.gold, phase, glint:rng() < .13});
+            }
+          }
+          at += row.line;
+        }
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, inkCanvas);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        this.wishTextures.push({tex, ratio:canvas.height / canvas.width});
+        return points;
+      });
+    }
+
+    _drawWishInk() {
+      const fade = this.ignited ? smoothstep(14.97,15.8,this.seqTime) : 0;
+      if (fade <= .002) return;
+      const l = this._letterLayout();
+      const entry = this.wishTextures[l.compact ? 1 : 0];
+      if (!entry) return;
+      const gl = this.gl, u = this.uWishInk;
+      const run = Math.hypot(this.camPos[0], this.camPos[2]) || 1;
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.progWishInk);
+      gl.uniformMatrix4fv(u.uVP, false, this.viewProjMat);
+      gl.uniform3f(u.uCenter,l.right,l.y,l.z);
+      gl.uniform3f(u.uRight,this.camPos[2]/run,0,-this.camPos[0]/run);
+      gl.uniform2f(u.uSize,l.width,l.width*entry.ratio);
+      gl.uniform1f(u.uFade,fade * .92);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+      gl.uniform1i(u.uInk,0);
+      gl.bindVertexArray(this.quadVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+
+    _letterLayout() {
+      const aspect = this.width / this.height;
+      const halfW = aspect * 7.45;
+      const compact = aspect < .85;
+      const rise = 1 - smoothstep(.68, 1.28, aspect);
+      return {compact, z:-2.7, left:-halfW * (compact ? .53 : .50),
+        right:halfW * .54, y:5.50 + rise * 3.38,
+        width:Math.min(8.8, halfW * (compact ? .87 : .83)),
+        yearScale:Math.min(1.14, halfW * (compact ? .19 : .22))};
     }
 
     // ---- Physics Fireworks Engine ----
@@ -3490,8 +3632,8 @@ window.AstralEngine = (function () {
       // Act IV: Golden firework comet igniting the "2026" constellation
       if (s >= 13.4 && !this.seqEventsFired.yearComet) {
         this.seqEventsFired.yearComet = true;
-        const portrait = this.width / this.height < 0.8;
-        this.launchFirework(portrait ? 0 : -5.10, portrait ? 8.65 : 5.42, -2.65, 'diamond', [this.curTheme.yearColor, [1.5, 1.38, 1.05]]);
+        const layout = this._letterLayout();
+        this.launchFirework(layout.left, layout.y, layout.z, 'diamond', [this.curTheme.yearColor, [1.5, 1.38, 1.05]]);
       }
 
       // Continuous living finale: gentle rhythmic fireworks & occasional meteors
@@ -3996,31 +4138,33 @@ window.AstralEngine = (function () {
         }
       }
 
-      // ---- 6. Celestial "2026" Gold-Diamond Constellation (Upper-Left Sky + Mirrored Lake Reflection!) ----
-      if (yearReveal > 0.002) {
+      // ---- Left: year. Right: a readable 3D calligraphic particle constellation. ----
+      const wishReveal = lit ? smoothstep(13.9, 15.8, s) : 0;
+      if (yearReveal > .002 || wishReveal > .002) {
+        const l = this._letterLayout();
+        const run = Math.hypot(this.camPos[0], this.camPos[2]) || 1;
+        const rightX = this.camPos[2] / run, rightZ = -this.camPos[0] / run;
         const yc = th.yearColor;
-        const portrait = this.width / this.height < 0.8;
-        const easeOut = 1.0 - Math.pow(1.0 - yearReveal, 3.0);
-        for (let i = 0; i < this.yearParticles.length; i++) {
-          const yp = this.yearParticles[i];
-          // Crystallize smoothly outward from firework ignition center!
-          const px = lerp(yp.cx + Math.cos(yp.burstAngle) * 0.25, yp.x, easeOut);
-          const py = lerp(yp.cy + Math.sin(yp.burstAngle) * 0.25, yp.y, easeOut) + Math.sin(t * 1.2 + yp.phase) * 0.025;
-          const pz = lerp(yp.cz, yp.z, easeOut);
-
-          const tw = 0.72 + 0.28 * Math.sin(t * yp.twinkle + yp.phase);
-          // Subtle warm shimmer wave across the numerals
-          const sweep = 1.0 + 0.28 * Math.exp(-Math.pow((px + 5.15 - Math.sin(t * 0.7) * 2.2) * 1.8, 2.0));
-
-          push(
-            portrait ? (px + 5.10) * 0.72 : px,
-            portrait ? (py - 5.42) * 0.72 + 8.65 : py, pz,
-            yc[0] * tw * sweep, yc[1] * tw * sweep, yc[2] * tw * sweep,
-            yearReveal * 0.92,
-            yp.size * (0.7 + 0.35 * easeOut),
-            yp.type,
-            yp.phase
-          );
+        const yearEase = 1 - Math.pow(1 - yearReveal, 3);
+        for (const yp of this.yearParticles) {
+          const u = lerp(Math.cos(yp.burstAngle) * .25, yp.x - yp.cx, yearEase) * l.yearScale;
+          const v = lerp(Math.sin(yp.burstAngle) * .25, yp.y - yp.cy, yearEase) * l.yearScale;
+          const tw = .76 + .24 * Math.sin(t * yp.twinkle + yp.phase);
+          push(l.left + u * rightX, l.y + v, l.z + u * rightZ,
+            yc[0] * tw, yc[1] * tw, yc[2] * tw, yearReveal * .96, yp.size * Math.max(.58, l.yearScale), yp.type, yp.phase);
+        }
+        const mask = this.wishMasks[l.compact ? 1 : 0] || [];
+        const scatter = Math.pow(1 - wishReveal, 2) * .92;
+        const grain = Math.max(.016, l.width * (l.compact ? .0072 : .0055));
+        const colors = [[1.17, 1.08, .88], [1.30, 1.03, .68], [1.36, .90, .36]];
+        for (const pt of mask) {
+          const u = pt.x * l.width + Math.cos(pt.phase) * scatter;
+          const v = pt.y * l.width + Math.sin(pt.phase) * scatter * .55;
+          const tw = pt.glint ? .86 + .22 * Math.sin(t * 3.4 + pt.phase) : .86;
+          const col = colors[pt.gold];
+          push(l.right + u * rightX, l.y + v, l.z + u * rightZ,
+            col[0] * tw, col[1] * tw, col[2] * tw, wishReveal * (1 - .62 * smoothstep(.60,1.0,wishReveal)) * (.2 + pt.coverage * (pt.glint ? .77 : .54)),
+            grain * (pt.glint ? 1.24 : 1), 10, pt.phase);
         }
       }
 
@@ -4141,6 +4285,8 @@ window.AstralEngine = (function () {
 
       gl.bindVertexArray(this.quadVao);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      this._drawWishInk();
 
       // 1B & 1C. Additive HDR Particle Passes (Mirrored Lake Reflection FIRST, then Live 3D Scene!)
       gl.enable(gl.BLEND);
@@ -4352,6 +4498,9 @@ window.AstralEngine = (function () {
       elGreetingTo.hidden = !to;
       elGreetingFrom.textContent = from ? `来自 ${from}` : '';
       elGreetingFrom.hidden = !from;
+      if (engine) engine.setWishText(elGreetingTo.textContent, elGreetingTitle.textContent,
+        Array.from(elGreetingStage.querySelectorAll('.greeting-wishes p:not(.greeting-from)'), el => el.textContent),
+        elGreetingFrom.textContent);
 
       if (elIgniteSub) {
         elIgniteSub.textContent = to
@@ -4413,6 +4562,7 @@ window.AstralEngine = (function () {
     }
 
     // Sync initial UI state
+    document.body.classList.add('particle-greeting');
     updateGreetingDOM();
     syncThemeUI(engine.themeId);
     if (cfg.jump === 'climax') {
@@ -4584,41 +4734,7 @@ window.AstralEngine = (function () {
       // 1. Copy crisp WebGL2 HDR frame
       ctx.drawImage(canvas, 0, 0);
 
-      // 2. Reproduce the on-screen text layout, including real line breaks.
-      const stage = elGreetingStage.getBoundingClientRect();
-      const dy = elGreetingStage.classList.contains('visible') ? 0 : -12;
-      const scale = out.width / canvas.getBoundingClientRect().width;
-      ctx.save();
-      ctx.scale(scale, out.height / canvas.getBoundingClientRect().height);
-      const glow = ctx.createRadialGradient(stage.x + stage.width / 2, stage.y + stage.height / 2 + dy, 0,
-        stage.x + stage.width / 2, stage.y + stage.height / 2 + dy, Math.max(stage.width, stage.height) * .70);
-      glow.addColorStop(0, 'rgba(9,9,17,.85)');
-      glow.addColorStop(1, 'rgba(9,9,17,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(stage.x - 30, stage.y - 30, stage.width + 60, stage.height + 60);
-      ctx.textBaseline = 'middle';
-      for (const el of elGreetingStage.querySelectorAll('h1, p')) {
-        const text = el.firstChild;
-        if (el.hidden || !text || text.nodeType !== Node.TEXT_NODE) continue;
-        const style = getComputedStyle(el);
-        ctx.font = `${style.fontSize} ${style.fontFamily}`;
-        ctx.fillStyle = style.color;
-        ctx.shadowColor = '#130b09';
-        ctx.shadowBlur = 7 * scale;
-        const range = document.createRange();
-        const lines = new Map();
-        for (let i = 0; i < text.length; i++) {
-          range.setStart(text, i);
-          range.setEnd(text, i + 1);
-          const rect = range.getBoundingClientRect();
-          const line = lines.get(rect.top) || {x:rect.left, y:rect.top + rect.height / 2 + dy, text:''};
-          line.text += text.data[i];
-          lines.set(rect.top, line);
-        }
-        for (const line of lines.values()) ctx.fillText(line.text, line.x, line.y);
-      }
-      ctx.restore();
-
+      // The 3D wishes are already present in the captured frame.
       const link = document.createElement('a');
       link.download = `Astral-Noel-${cfg.year || '2026'}.png`;
       link.href = out.toDataURL('image/png');
@@ -4681,7 +4797,10 @@ window.AstralEngine = (function () {
   }
 
   const start = () => {
-    if (document.fonts) document.fonts.load('700 40px Cinzel', '2026').then(bootApp, bootApp);
+    if (document.fonts) Promise.allSettled([
+      document.fonts.load('700 40px Cinzel', '2026'),
+      document.fonts.load('40px "Noel Brush"', '廖鸿悦圣诞快乐')
+    ]).then(bootApp);
     else bootApp();
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
@@ -4689,5 +4808,5 @@ window.AstralEngine = (function () {
 })();
 
 </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a694ea911b2437b0',t:'MTc5NzE2NDM1Nw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a694ea911b2437b0',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a695154d8fac2409',t:'MTc5NzE2NjEwNw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a695154d8fac2409',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
