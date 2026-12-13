@@ -2330,6 +2330,8 @@ window.AstralEngine = (function () {
   };
 
   const THEME_ORDER = ['aurora', 'rose', 'gold', 'violet'];
+  const CROWN_IGNITION_AT = 8.4;
+  const CROWN_GREETING_DURATION = 1.40;
 
   // ---- Minimal Column-Major Mat4 Utilities ----
   const Mat4 = {
@@ -2514,6 +2516,9 @@ window.AstralEngine = (function () {
       this.shockwaveSparks = [];
       this.nextAutoFirework = 21.5;
       this.nextMeteorTime = 6.5;
+      this.lastWishSalvo = -Infinity;
+      this.wishFinales = [];
+      this.wishCrownFlashAt = -Infinity;
 
       // Particle buffer layout: 10 floats per particle
       // [x, y, z, r, g, b, a, size, type, phase]
@@ -3113,7 +3118,7 @@ window.AstralEngine = (function () {
         inkCanvas.width = canvas.width; inkCanvas.height = canvas.height;
         const ink = inkCanvas.getContext('2d');
         ink.textBaseline = 'middle'; ink.lineJoin = 'round';
-        const inkColors = ['#c4baab', '#cbb899', '#c69e65'];
+        const inkColors = ['#d6cec0', '#ddc8a9', '#cda267'];
         const rng = createRNG(1225);
         const points = [];
         let at = 5;
@@ -3133,6 +3138,8 @@ window.AstralEngine = (function () {
           ink.fillStyle = inkColors[row.gold];
           ink.fillText(row.text, 9, y, canvas.width - 18);
           const pixels = ctx.getImageData(0, at, canvas.width, row.line).data;
+          const coverageAt = (x, y) => x < 0 || x >= canvas.width || y < 0 || y >= row.line
+            ? 0 : pixels[(y * canvas.width + x) * 4 + 3] / 255;
           const step = compact ? 2 : 2.5;
           for (let py = 0; py < row.line; py += step) {
             for (let px = 0; px < canvas.width; px += step) {
@@ -3141,9 +3148,13 @@ window.AstralEngine = (function () {
               const coverage = pixels[(iy * canvas.width + ix) * 4 + 3] / 255;
               if (coverage < .15) continue;
               const phase = rng() * 6.283;
+              const sparkle = rng();
+              const edge = coverage < .83 || Math.min(coverageAt(ix-2, iy), coverageAt(ix+2, iy),
+                coverageAt(ix, iy-2), coverageAt(ix, iy+2)) < .48;
               points.push({x:(ix - canvas.width / 2) / canvas.width,
                 y:(canvas.height / 2 - (at + iy)) / canvas.width,
-                coverage, gold:row.gold, phase, glint:rng() < .13});
+                coverage, gold:row.gold, phase, edge,
+                glint:edge && sparkle < (row.gold === 2 ? .10 : row.gold === 1 ? .14 : .13)});
             }
           }
           at += row.line;
@@ -3161,8 +3172,14 @@ window.AstralEngine = (function () {
       });
     }
 
+    _crownGreetingReveal() {
+      return this.ignited
+        ? smoothstep(CROWN_IGNITION_AT, CROWN_IGNITION_AT + CROWN_GREETING_DURATION, this.seqTime)
+        : 0;
+    }
+
     _drawWishInk() {
-      const fade = this.ignited ? smoothstep(16.4,17.2,this.seqTime) : 0;
+      const fade = Math.pow(this._crownGreetingReveal(), 1.3);
       if (fade <= .002) return;
       const l = this._wishLayout();
       const entry = this.wishTextures[l.compact ? 1 : 0];
@@ -3190,6 +3207,58 @@ window.AstralEngine = (function () {
       const rise = 1 - smoothstep(.70, 1.28, aspect);
       return {compact, right: Math.min(6.2, halfW * .54), y: 5.45 + rise * 3.4, z: -2.55,
         width: Math.min(8.2, halfW * (compact ? .87 : .82))};
+    }
+
+    _wishHitBox() {
+      if (this._crownGreetingReveal() < .66) return null;
+      const l = this._wishLayout();
+      const ink = this.wishTextures[l.compact ? 1 : 0];
+      if (!ink) return null;
+      const m = this.wishViewProjMat;
+      const project = (x, y) => {
+        const w = m[3] * x + m[7] * y + m[11] * l.z + m[15];
+        return [(m[0] * x + m[4] * y + m[8] * l.z + m[12]) / w,
+                (m[1] * x + m[5] * y + m[9] * l.z + m[13]) / w];
+      };
+      const halfW = l.width / 2, halfH = halfW * ink.ratio;
+      const a = project(l.right - halfW, l.y + halfH);
+      const b = project(l.right + halfW, l.y - halfH);
+      return {left: a[0], right: b[0], top: a[1], bottom: b[1]};
+    }
+
+    _isWishHit(x, y, box = this._wishHitBox()) {
+      return !!box && x >= box.left - .016 && x <= box.right + .016 &&
+        y >= box.bottom - .026 && y <= box.top + .026;
+    }
+
+    _launchWishSalvo(box) {
+      const now = performance.now();
+      if (now - this.lastWishSalvo < 580) return;
+      this.lastWishSalvo = now;
+      const sequence = this.seqEventsFired;
+      const center = (box.left + box.right) * .5;
+      const span = box.right - box.left;
+      const top = box.top > .67 ? box.bottom - .19 : box.top + .18;
+      const shots = [
+        [-.28, -.04, 'chrysanthemum', [[1.8, .98, .27], [1.7, 1.3, .64]]],
+        [ .22,  .07, 'diamond', [[1.56, .46, .78], [1.74, 1.30, .86]]],
+        [-.01,  .19, 'ring', [[1.65, 1.15, .42], [.64, 1.28, 1.58]]],
+        [-.43, -.13, 'diamond', [[.68, 1.31, 1.64], [1.45, 1.30, .86]]],
+        [ .39, -.16, 'chrysanthemum', [[1.63, .40, .77], [1.48, .81, 1.24]]],
+        [-.16,  .08, 'willow', [[1.70, 1.18, .39], [1.52, .82, .35]]],
+        [ .07, -.06, 'wish-finale', [[1.76, 1.36, .59], [1.75, .98, .28]]]
+      ];
+      shots.forEach(([dx, dy, kind, colors], i) => {
+        const launch = () => {
+          if (!this.ignited || this.seqEventsFired !== sequence) return;
+          const ray = this._screenToRay(clamp(center + span * dx, -.83, .83), clamp(top + dy, -.20, .83));
+          const dist = Math.hypot(this.camPos[0], this.camPos[2]) + 2.3;
+          this.launchFirework(this.camPos[0] + ray[0] * dist,
+            this.camPos[1] + ray[1] * dist, this.camPos[2] + ray[2] * dist, kind, colors);
+        };
+        if (i) setTimeout(launch, i * 150);
+        else launch();
+      });
     }
 
     // ---- Build Sculpted 3D Multi-Shell Beating Heart Nebula ----
@@ -3271,7 +3340,7 @@ window.AstralEngine = (function () {
         sx: startX, sy: startY, sz: startZ,
         tx: targetX, ty: targetY, tz: targetZ,
         age: 0,
-        flightDur: 0.62 + Math.random() * 0.28,
+        flightDur: chosenKind === 'wish-finale' ? .90 : 0.62 + Math.random() * 0.28,
         kind: chosenKind,
         pal
       });
@@ -3310,7 +3379,9 @@ window.AstralEngine = (function () {
         return;
       }
 
-      if (kind === 'ring') {
+      if (kind === 'ring' || kind === 'wish-finale') {
+        const finale = kind === 'wish-finale' ? {x:rx, y:ry, z:rz, born:this.time, arrived:false} : null;
+        if (finale) this.wishFinales.push(finale);
         const tilt = (Math.random() - 0.5) * 0.7;
         const ct = Math.cos(tilt), st = Math.sin(tilt);
         for (let ring = 0; ring < 2; ring++) {
@@ -3329,7 +3400,7 @@ window.AstralEngine = (function () {
               age: 0, life: 1.7 + Math.random() * 0.55,
               size: 0.085 + Math.random() * 0.045,
               type: i % 6 === 0 ? 2.0 : 0.0,
-              drag: 0.958, gravity: 0.62, phase: Math.random() * 6.28
+              drag: 0.958, gravity: 0.62, phase: Math.random() * 6.28, finale
             });
           }
         }
@@ -3495,6 +3566,9 @@ window.AstralEngine = (function () {
       this.seqEventsFired = {};
       this.fireworkRockets.length = 0;
       this.fireworkSparks.length = 0;
+      this.wishFinales.length = 0;
+      this.wishCrownFlashAt = -Infinity;
+      this.lastWishSalvo = -Infinity;
       this.shockwaveSparks.length = 0;
       this.ignitionWaves.length = 0;
       this.treeRippleAge = 99;
@@ -3560,6 +3634,8 @@ window.AstralEngine = (function () {
       const onDown = (clientX, clientY) => {
         this.isDragging = true;
         this.dragMoved = false;
+        this.dragOriginX = clientX;
+        this.dragOriginY = clientY;
         this.lastPtrX = clientX;
         this.lastPtrY = clientY;
       };
@@ -3597,7 +3673,7 @@ window.AstralEngine = (function () {
         if (this.isDragging) {
           const dx = clientX - this.lastPtrX;
           const dy = clientY - this.lastPtrY;
-          if (Math.hypot(dx, dy) > 4) this.dragMoved = true;
+          if (Math.hypot(clientX - this.dragOriginX, clientY - this.dragOriginY) > 5) this.dragMoved = true;
           this.camTargetYaw -= dx * 0.0052;
           this.camTargetPitch = clamp(this.camTargetPitch + dy * 0.0032, -0.18, 0.34);
           this.lastPtrX = clientX;
@@ -3617,6 +3693,12 @@ window.AstralEngine = (function () {
           const rect = el.getBoundingClientRect();
           const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
           const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+          const wishBox = this._wishHitBox();
+          if (this._isWishHit(ndcX, ndcY, wishBox)) {
+            this._launchWishSalvo(wishBox);
+            this.isDragging = false;
+            return;
+          }
           const ray = this._screenToRay(ndcX, ndcY);
 
           // Check if user clicked directly on the Christmas tree -> trigger shimmering upward crystal resonance wave!
@@ -3650,6 +3732,14 @@ window.AstralEngine = (function () {
       });
       window.addEventListener('pointermove', (e) => onMove(e.clientX, e.clientY));
       window.addEventListener('pointerup', (e) => onUp(e.clientX, e.clientY));
+      window.addEventListener('pointercancel', () => { this.isDragging = false; });
+      el.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'mouse') return;
+        const rect = el.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width * 2 - 1;
+        const y = 1 - (e.clientY - rect.top) / rect.height * 2;
+        el.style.cursor = !this.isDragging && this._isWishHit(x, y) ? 'pointer' : '';
+      });
 
       el.addEventListener('wheel', (e) => {
         e.preventDefault();
@@ -3738,7 +3828,7 @@ window.AstralEngine = (function () {
       const s = this.seqTime;
 
       // Act III: Crown star ignition shockwave at 8.4s (snappy exhilarating pacing right after click!)
-      if (s >= 8.4 && !this.crownTriggered) {
+      if (s >= CROWN_IGNITION_AT && !this.crownTriggered) {
         this.crownTriggered = true;
         this._spawnCrownShockwave();
         this.onCrownIgnite();
@@ -3763,7 +3853,7 @@ window.AstralEngine = (function () {
         this.launchFirework(3.8, 7.1, -4.8, 'diamond');
       }
 
-      // Act IV: Golden comet unveiling the right-side stardust greeting
+      // Act IV: Golden comet beside the right-side stardust greeting
       if (s >= 14.8 && !this.seqEventsFired.heartComet) {
         this.seqEventsFired.heartComet = true;
         const wish = this._wishLayout();
@@ -3828,6 +3918,15 @@ window.AstralEngine = (function () {
           this.fireworkSparks.splice(i, 1);
           continue;
         }
+        if (sp.finale && sp.age >= .38) {
+          if (!sp.gatherFrom) sp.gatherFrom = [sp.x, sp.y, sp.z];
+          const fold = smoothstep(.38, .98, sp.age);
+          sp.x = lerp(sp.gatherFrom[0], sp.finale.x, fold);
+          sp.y = lerp(sp.gatherFrom[1], sp.finale.y, fold);
+          sp.z = lerp(sp.gatherFrom[2], sp.finale.z, fold);
+          if (sp.age > 1.03) this.fireworkSparks.splice(i, 1);
+          continue;
+        }
         const drag = Math.pow(sp.drag, dtScale);
         sp.vx *= drag;
         sp.vy = sp.vy * drag - sp.gravity * dt;
@@ -3838,6 +3937,18 @@ window.AstralEngine = (function () {
       }
       if (this.fireworkSparks.length > 5200) {
         this.fireworkSparks.splice(0, this.fireworkSparks.length - 5200);
+      }
+
+      // The last burst gathers into a star, then meets the crown in one golden pulse.
+      for (let i = this.wishFinales.length - 1; i >= 0; i--) {
+        const finale = this.wishFinales[i];
+        const age = this.time - finale.born;
+        if (age >= 2.27 && !finale.arrived) {
+          finale.arrived = true;
+          this.wishCrownFlashAt = this.time;
+          this.onCrownIgnite();
+        }
+        if (age > 2.82) this.wishFinales.splice(i, 1);
       }
 
       // Update crown shockwave sparks
@@ -3936,6 +4047,16 @@ window.AstralEngine = (function () {
       Mat4.invert(this.invViewProjMat, this.viewProjMat);
     }
 
+    // A single descending band: each branch lights when the wave reaches its height.
+    _blessingWaveAt(height, age) {
+      if (age < 0 || age >= 2.75) return 0;
+      const local = age - (1 - height) * 1.43;
+      const lit = smoothstep(0, .13, local);
+      const band = 1 - smoothstep(.22, .77, local);
+      const afterglow = (1 - smoothstep(1.57, 2.70, age)) * .30;
+      return lit * (band * .92 + afterglow);
+    }
+
     // ---- Assemble All Visible Particles into GPU VBO ----
     _buildParticleBuffer() {
       const buf = this.vertexData;
@@ -3959,16 +4080,19 @@ window.AstralEngine = (function () {
 
       // Timeline progression envelopes (tightened exhilarating pacing right after Click-to-Ignite!)
       const vortexEnv   = lit ? smoothstep(0.0, 2.2, s) : 0.0;
-      const ribbonProg  = lit ? smoothstep(1.4, 8.4, s) : 0.0;   // Helical beam climbs 0 -> 1
+      const ribbonProg  = lit ? smoothstep(1.4, CROWN_IGNITION_AT, s) : 0.0;   // Helical beam climbs 0 -> 1
       const treeProg    = lit ? smoothstep(1.9, 8.8, s) : 0.0;   // Pine tiers bloom behind ribbon
       const crownBurst  = lit ? smoothstep(8.0, 8.9, s) : 0.0;   // Crown apex star ignites
       const ornProg     = lit ? smoothstep(8.2, 11.2, s) : 0.0;  // Couture crystal charms cascade alight
-      const wishReveal = lit ? smoothstep(15.4, 17.2, s) : 0.0; // right-side blessing crystallizes
+      const wishReveal = this._crownGreetingReveal(); // year, heart and wish share the crown cue
       const snowEnv     = lit ? smoothstep(1.2, 5.2, s) : 0.42;  // Gentle snowfall even before ignition!
 
       // Interactive upward resonance ripple when user clicks on the lit tree!
       const ripplePos = this.treeRippleAge * 0.72;
       const rippleActive = this.treeRippleAge < 2.2;
+      const blessingAge = t - this.wishCrownFlashAt;
+      const blessingActive = blessingAge >= 0 && blessingAge < 2.75;
+      const blessing = h => blessingActive ? this._blessingWaveAt(h, blessingAge) : 0;
 
       // Slow dignified rotation of the tree
       const treeRot = t * (lit ? 0.24 : 0.09);
@@ -4152,14 +4276,16 @@ window.AstralEngine = (function () {
             waveGlow += touchBoost * 1.15;
           }
 
-          const alpha = localBuild * tw * spireAtten * (p.isDiamond ? 0.88 : (p.isAccent ? 0.62 : (p.isOuter ? 0.46 : 0.26)));
+          const warmth = blessing(p.h);
+          const gold = warmth * (p.isOuter ? 1 : .7);
+          const alpha = localBuild * (tw + warmth * .30) * spireAtten * (p.isDiamond ? 0.88 : (p.isAccent ? 0.62 : (p.isOuter ? 0.46 : 0.26)));
           push(
             wx, wy, wz,
-            baseCol[0] * tipBoost * waveGlow + th.ribbonB[0] * touchBoost * 0.55,
-            baseCol[1] * tipBoost * waveGlow + th.ribbonB[1] * touchBoost * 0.55,
-            baseCol[2] * tipBoost * waveGlow + th.ribbonB[2] * touchBoost * 0.40,
+            baseCol[0] * tipBoost * waveGlow + th.ribbonB[0] * touchBoost * 0.55 + gold * 1.26,
+            baseCol[1] * tipBoost * waveGlow + th.ribbonB[1] * touchBoost * 0.55 + gold * .78,
+            baseCol[2] * tipBoost * waveGlow + th.ribbonB[2] * touchBoost * 0.40 + gold * .20,
             alpha,
-            p.size * (p.isDiamond ? (0.85 + 0.35 * tw) : (1.0 + touchBoost * 0.35)),
+            p.size * (p.isDiamond ? (0.85 + 0.35 * tw + warmth * .17) : (1.0 + touchBoost * 0.35 + warmth * .17)),
             p.type,
             p.phase
           );
@@ -4187,10 +4313,11 @@ window.AstralEngine = (function () {
           const pulse = 0.74 + 0.26 * Math.sin(rp.frac * 18.0 - t * 3.8 + rp.phase);
           const spireAtten = 0.60 + 0.40 * (1.0 - rp.frac);
           const mult = (rp.isPrimary ? 0.92 : 0.85) * pulse + headBoost;
+          const gold = blessing(rp.frac) * .8;
 
           push(
             wx, wy, wz,
-            col[0] * mult, col[1] * mult, col[2] * mult,
+            col[0] * mult + gold * 1.26, col[1] * mult + gold * .82, col[2] * mult + gold * .20,
             (rp.isPrimary ? 0.56 : 0.48) * spireAtten * ribbonEnergyFade,
             rp.size * (0.88 + headBoost * 0.50),
             rp.type,
@@ -4219,11 +4346,12 @@ window.AstralEngine = (function () {
             touchFlare += Math.exp(-Math.pow((o.h - ripplePos) * 8.0, 2.0)) * Math.max(0, 1.0 - this.treeRippleAge * 0.45) * 0.75;
           }
 
+          const gold = blessing(o.h) * .88;
           push(
             wx, wy, wz,
-            c[0] * breathe * touchFlare,
-            c[1] * breathe * touchFlare,
-            c[2] * breathe * touchFlare,
+            c[0] * breathe * touchFlare + gold * 1.25,
+            c[1] * breathe * touchFlare + gold * .82,
+            c[2] * breathe * touchFlare + gold * .26,
             appear * 0.94,
             o.size * (0.70 + 0.36 * appear) * (0.94 + 0.08 * breathe),
             o.type,
@@ -4239,17 +4367,41 @@ window.AstralEngine = (function () {
         const starPower = 0.48 + 0.52 * crownBurst;
         const starPulse = 0.94 + 0.10 * Math.sin(t * 3.1);
         const scCol = th.starColor;
+        const flashAge = blessingAge;
+        const goldFlash = smoothstep(0, .065, flashAge) * (1 - smoothstep(.16, .76, flashAge));
 
         push(
           0, starY, 0,
-          scCol[0] * (0.92 + crownBurst * 0.38) * starPulse,
-          scCol[1] * (0.92 + crownBurst * 0.38) * starPulse,
-          scCol[2] * (0.92 + crownBurst * 0.38) * starPulse,
+          scCol[0] * (0.92 + crownBurst * 0.38) * starPulse + goldFlash * 1.34,
+          scCol[1] * (0.92 + crownBurst * 0.38) * starPulse + goldFlash * .88,
+          scCol[2] * (0.92 + crownBurst * 0.38) * starPulse + goldFlash * .28,
           starIntro * 0.96,
-          (0.85 + crownBurst * 0.62) * starPulse,
+          (0.85 + crownBurst * 0.62) * starPulse * (1 + .35 * goldFlash),
           6.0,
           0.0
         );
+
+        for (const finale of this.wishFinales) {
+          const age = t - finale.born;
+          if (age < .84) continue;
+          const visibility = smoothstep(.84, 1.07, age) * (1 - smoothstep(2.27, 2.56, age));
+          if (visibility <= .004) continue;
+          const route = (phaseAge) => {
+            const u = smoothstep(.99, 2.27, phaseAge);
+            const arc = Math.sin(Math.PI * u);
+            return [finale.x * (1 - u), lerp(finale.y, starY, u) + arc * .86, finale.z * (1 - u)];
+          };
+          for (let k = 1; k <= 15; k++) {
+            const [x, y, z] = route(age - k * .029);
+            const thin = 1 - k / 16;
+            const shimmer = Math.cos(k * 2.4 + t * 8) * .064;
+            push(x, y + shimmer, z + shimmer, 1.68, 1.07, .29,
+              visibility * thin * .76, .13 + thin * .098, k % 4 === 0 ? 2 : 0, k);
+          }
+          const [x, y, z] = route(age);
+          push(x, y, z, 2.05, 1.39, .41, visibility * .94, .76, 6.0, 0);
+          push(x, y, z, 1.88, 1.22, .42, visibility * .60, .62, 2.0, .5);
+        }
 
         // Orbiting crown fairy sparks
         if (starPower > 0.5) {
@@ -4323,15 +4475,18 @@ window.AstralEngine = (function () {
         const mask = this.wishMasks[l.compact ? 1 : 0] || [];
         const scatter = Math.pow(1 - wishReveal, 2) * .92;
         const grain = Math.max(.016, l.width * (l.compact ? .0072 : .0055));
-        const colors = [[1.17, 1.08, .88], [1.30, 1.03, .68], [1.36, .90, .36]];
+        const colors = [[1.12, 1.08, .99], [1.32, 1.11, .78], [1.34, .91, .43]];
+        const settled = smoothstep(.60, 1.0, wishReveal);
         for (const pt of mask) {
           const u = pt.x * l.width + Math.cos(pt.phase) * scatter;
           const v = pt.y * l.width + Math.sin(pt.phase) * scatter * .55;
-          const tw = pt.glint ? .86 + .22 * Math.sin(t * 3.4 + pt.phase) : .86;
+          const tw = pt.glint ? .82 + .26 * Math.sin(t * 2.9 + pt.phase) : .84;
+          const rest = pt.glint ? (pt.gold === 2 ? .42 : .50) : pt.edge ? .32 : pt.gold === 0 ? .14 : .21;
+          const alpha = wishReveal * lerp(1, rest, settled) * (.2 + pt.coverage * (pt.glint ? .72 : .50));
           const col = colors[pt.gold];
           push(l.right + u, l.y + v, l.z,
-            col[0] * tw, col[1] * tw, col[2] * tw, wishReveal * (1 - .62 * smoothstep(.60,1.0,wishReveal)) * (.2 + pt.coverage * (pt.glint ? .77 : .54)),
-            grain * (pt.glint ? 1.24 : 1), 11, pt.phase);
+            col[0] * tw, col[1] * tw, col[2] * tw, alpha,
+            grain * (pt.glint ? 1.22 : 1), 11, pt.phase);
         }
       }
 
@@ -4353,7 +4508,7 @@ window.AstralEngine = (function () {
           sp.r * (1.25 - frac * 0.35),
           sp.g * (1.25 - frac * 0.35),
           sp.b * (1.25 - frac * 0.35),
-          fade * crackle,
+          fade * crackle * (sp.finale ? 1 - smoothstep(.81, 1.03, sp.age) : 1),
           sp.size * (1.0 - frac * 0.45),
           sp.type,
           sp.phase
@@ -5046,5 +5201,5 @@ window.AstralEngine = (function () {
 })();
 
 </script>
-</body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a695d9ed3889fac4',t:'MTc5NzE3NDE2MQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a695d9ed3889fac4',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
