@@ -2494,6 +2494,9 @@ window.AstralEngine = (function () {
       this.viewMat = Mat4.create();
       this.viewProjMat = Mat4.create();
       this.invViewProjMat = Mat4.create();
+      this.wishViewMat = Mat4.create();
+      this.wishViewProjMat = Mat4.create();
+      Mat4.lookAt(this.wishViewMat, [0, 2.02, 14.9], [0, 3.38, 0], [0, 1, 0]);
       this.camPos = [0, 2.05, 14.9];
 
       // Telemetry
@@ -2521,11 +2524,13 @@ window.AstralEngine = (function () {
       this._initGL();
       this._buildStaticSystems();
       this._buildYearConstellation(this.yearText);
+      this._buildYearHeart();
       this.wishMasks = [];
       const buildWishes = () => this._buildWishConstellation();
       buildWishes();
       if (document.fonts && document.fonts.load) {
         document.fonts.load('40px "Noel Brush"', '廖鸿悦圣诞快乐').then(buildWishes, () => {});
+        document.fonts.load('700 40px Cinzel', this.yearText).then(() => this._buildYearConstellation(this.yearText), () => {});
       }
       this._initEvents();
       this.resize();
@@ -3015,11 +3020,12 @@ window.AstralEngine = (function () {
       }
     }
 
-    // ---- Build High-Precision Celestial Year / Short-Text Constellation ("2026") ----
+    // ---- Build High-Precision Celestial Year / Short-Text Constellation ("2027") ----
     _buildYearConstellation(text) {
       const clean = (text || '2027').trim().slice(0, 6) || '2027';
       this.yearText = clean;
       this.yearParticles = [];
+      this.yearRightEdge = 0;
 
       const off = document.createElement('canvas');
       off.width = 520;
@@ -3055,6 +3061,7 @@ window.AstralEngine = (function () {
             const tx = centerX + lx * 0.96 + (rng() - 0.5) * 0.018;
             const ty = centerY + ly + (rng() - 0.5) * 0.018;
             const tz = centerZ + lx * 0.24 + (rng() - 0.5) * 0.06;
+            this.yearRightEdge = Math.max(this.yearRightEdge, tx - centerX);
 
             const angle = Math.atan2(ly, lx) + (rng() - 0.5) * 0.5;
             const dist = Math.hypot(lx, ly);
@@ -3161,13 +3168,12 @@ window.AstralEngine = (function () {
       const entry = this.wishTextures[l.compact ? 1 : 0];
       if (!entry) return;
       const gl = this.gl, u = this.uWishInk;
-      const run = Math.hypot(this.camPos[0], this.camPos[2]) || 1;
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.progWishInk);
-      gl.uniformMatrix4fv(u.uVP, false, this.viewProjMat);
+      gl.uniformMatrix4fv(u.uVP, false, this.wishViewProjMat);
       gl.uniform3f(u.uCenter,l.right,l.y,l.z);
-      gl.uniform3f(u.uRight,this.camPos[2]/run,0,-this.camPos[0]/run);
+      gl.uniform3f(u.uRight,1,0,0);
       gl.uniform2f(u.uSize,l.width,l.width*entry.ratio);
       gl.uniform1f(u.uFade,fade * .92);
       gl.activeTexture(gl.TEXTURE0);
@@ -3184,6 +3190,63 @@ window.AstralEngine = (function () {
       const rise = 1 - smoothstep(.70, 1.28, aspect);
       return {compact, right: Math.min(6.2, halfW * .54), y: 5.45 + rise * 3.4, z: -2.55,
         width: Math.min(8.2, halfW * (compact ? .87 : .82))};
+    }
+
+    // ---- Build Sculpted 3D Multi-Shell Beating Heart Nebula ----
+    _buildYearHeart() {
+      const rng = createRNG(5201314);
+      this.heartParticles = [];
+
+      const evalHeart = (t, scale) => {
+        const s = Math.sin(t);
+        const hx = 16 * s * s * s;
+        const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+        return [hx * scale, hy * scale];
+      };
+
+      // Three sculpted luminous contour shells (outer, mid, inner) + 3D volumetric stardust fill
+      const shells = [
+        { scale: 0.086, count: 480, zSpread: 0.14, outer: true,  sizeBase: 0.068 },
+        { scale: 0.072, count: 380, zSpread: 0.24, outer: true,  sizeBase: 0.058 },
+        { scale: 0.056, count: 260, zSpread: 0.30, outer: false, sizeBase: 0.052 }
+      ];
+
+      for (const sh of shells) {
+        for (let i = 0; i < sh.count; i++) {
+          const t = (i / sh.count) * Math.PI * 2 + (rng() - 0.5) * 0.04;
+          const [hx, hy] = evalHeart(t, sh.scale);
+          const hz = (rng() - 0.5) * sh.zSpread;
+          const isSpark = rng() < 0.08;
+          this.heartParticles.push({
+            hx, hy, hz,
+            outer: sh.outer,
+            size: isSpark ? (0.125 + rng() * 0.07) : (sh.sizeBase + rng() * 0.03),
+            type: isSpark ? 2.0 : 0.0,
+            phase: rng() * Math.PI * 2,
+            emberRate: 0
+          });
+        }
+      }
+
+      // Ethereal translucent stardust nebula fill inside the 3D heart
+      for (let i = 0; i < 650; i++) {
+        const t = rng() * Math.PI * 2;
+        const fillR = Math.pow(rng(), 0.52);
+        const [hx, hy] = evalHeart(t, 0.084 * fillR);
+        // Sculpted plump 3D pillow thickness in the center of the heart
+        const thickness = Math.sqrt(Math.max(0.01, 1.0 - fillR * fillR)) * 0.52;
+        const hz = (rng() * 2 - 1) * thickness;
+        const isEmber = rng() < 0.16;
+
+        this.heartParticles.push({
+          hx, hy, hz,
+          outer: fillR > 0.72,
+          size: isEmber ? (0.048 + rng() * 0.04) : (0.046 + rng() * 0.042),
+          type: 0.0,
+          phase: rng() * Math.PI * 2,
+          emberRate: isEmber ? (0.45 + rng() * 0.75) : 0
+        });
+      }
     }
 
     // ---- Physics Fireworks Engine ----
@@ -3485,7 +3548,7 @@ window.AstralEngine = (function () {
       this.seqTime = 18.0;
       this.crownTriggered = true;
       this.greetingShown = true;
-      this.seqEventsFired = { fw1: true, fw2: true, fw3: true, yearComet: true, heartComet: true };
+      this.seqEventsFired = { fw1: true, fw2: true, fw3: true, heartComet: true };
       this.onIgniteState(true);
       this.onGreetingReveal(true);
     }
@@ -3700,12 +3763,6 @@ window.AstralEngine = (function () {
         this.launchFirework(3.8, 7.1, -4.8, 'diamond');
       }
 
-      // Act IV: Golden firework comet igniting the "2026" constellation
-      if (s >= 13.4 && !this.seqEventsFired.yearComet) {
-        this.seqEventsFired.yearComet = true;
-        this.launchFirework(-5.10, 5.42, -2.65, 'diamond', [this.curTheme.yearColor, [1.5, 1.38, 1.05]]);
-      }
-
       // Act IV: Golden comet unveiling the right-side stardust greeting
       if (s >= 14.8 && !this.seqEventsFired.heartComet) {
         this.seqEventsFired.heartComet = true;
@@ -3875,6 +3932,7 @@ window.AstralEngine = (function () {
       Mat4.perspective(this.projMat, (46 * Math.PI) / 180, aspect, 0.2, 120.0);
       Mat4.lookAt(this.viewMat, this.camPos, [0, 3.38, 0], [0, 1, 0]);
       Mat4.multiply(this.viewProjMat, this.projMat, this.viewMat);
+      Mat4.multiply(this.wishViewProjMat, this.projMat, this.wishViewMat);
       Mat4.invert(this.invViewProjMat, this.viewProjMat);
     }
 
@@ -3905,7 +3963,6 @@ window.AstralEngine = (function () {
       const treeProg    = lit ? smoothstep(1.9, 8.8, s) : 0.0;   // Pine tiers bloom behind ribbon
       const crownBurst  = lit ? smoothstep(8.0, 8.9, s) : 0.0;   // Crown apex star ignites
       const ornProg     = lit ? smoothstep(8.2, 11.2, s) : 0.0;  // Couture crystal charms cascade alight
-      const yearReveal  = lit ? smoothstep(14.0, 15.8, s) : 0.0; // "2026" crystallizes
       const wishReveal = lit ? smoothstep(15.4, 17.2, s) : 0.0; // right-side blessing crystallizes
       const snowEnv     = lit ? smoothstep(1.2, 5.2, s) : 0.42;  // Gentle snowfall even before ignition!
 
@@ -4216,37 +4273,53 @@ window.AstralEngine = (function () {
         }
       }
 
-      // ---- 6. Celestial "2026" Gold-Diamond Constellation (Upper-Left Sky + Mirrored Lake Reflection!) ----
-      if (yearReveal > 0.002) {
-        const yc = th.yearColor;
-        const easeOut = 1.0 - Math.pow(1.0 - yearReveal, 3.0);
-        for (let i = 0; i < this.yearParticles.length; i++) {
-          const yp = this.yearParticles[i];
-          // Crystallize smoothly outward from firework ignition center!
-          const px = lerp(yp.cx + Math.cos(yp.burstAngle) * 0.25, yp.x, easeOut);
-          const py = lerp(yp.cy + Math.sin(yp.burstAngle) * 0.25, yp.y, easeOut) + Math.sin(t * 1.2 + yp.phase) * 0.025;
-          const pz = lerp(yp.cz, yp.z, easeOut);
-
-          const tw = 0.72 + 0.28 * Math.sin(t * yp.twinkle + yp.phase);
-          // Subtle warm shimmer wave across the numerals
-          const sweep = 1.0 + 0.28 * Math.exp(-Math.pow((px + 5.15 - Math.sin(t * 0.7) * 2.2) * 1.8, 2.0));
-
-          push(
-            px, py, pz,
-            yc[0] * tw * sweep, yc[1] * tw * sweep, yc[2] * tw * sweep,
-            yearReveal * 0.92,
-            yp.size * (0.7 + 0.35 * easeOut),
-            yp.type,
-            yp.phase
-          );
-        }
-      }
-
-      // ---- 7. Right-side 3D stardust greeting ----
+      // ---- 7. Right-side stardust greeting (rendered using the neutral camera) ----
+      this.wishFirst = idx;
       if (wishReveal > .002) {
         const l = this._wishLayout();
-        const run = Math.hypot(this.camPos[0], this.camPos[2]) || 1;
-        const rightX = this.camPos[2] / run, rightZ = -this.camPos[0] / run;
+        // Mirror the label center across the tree. Both labels share the fixed camera.
+        const yearEase = 1 - Math.pow(1 - wishReveal, 3);
+        const yearScale = Math.min(1.0, l.width * .215);
+        const yc = th.yearColor;
+        for (const yp of this.yearParticles) {
+          const u = lerp(Math.cos(yp.burstAngle) * .25, yp.x - yp.cx, yearEase);
+          const v = lerp(Math.sin(yp.burstAngle) * .25, yp.y - yp.cy, yearEase);
+          const tw = .77 + .23 * Math.sin(t * yp.twinkle + yp.phase);
+          push(-l.right + u * yearScale, l.y + v * yearScale, l.z,
+            yc[0] * tw, yc[1] * tw, yc[2] * tw, wishReveal * .96,
+            yp.size * Math.max(.59, yearScale), yp.type, yp.phase);
+        }
+        // The miniature original nebula follows the last numeral, without shifting either label.
+        const gap = l.compact ? .13 : .25;
+        const left = -l.right + this.yearRightEdge * yearScale + gap;
+        const heartWidth = Math.min(l.compact ? .81 : 1.50, -.12 - left);
+        if (heartWidth > .14) {
+          const cx = left + heartWidth * .5;
+          const phase = (t * .92) % 1;
+          const beat = Math.exp(-Math.pow((phase - .14) * 14, 2)) * .068
+            + Math.exp(-Math.pow((phase - .30) * 18, 2)) * .042;
+          const pulse = (heartWidth / 2.752) * (.52 + .48 * yearEase) * (1 + beat);
+          const rot = Math.sin(t * .65) * .28;
+          const cr = Math.cos(rot), sr = Math.sin(rot);
+          for (const pt of this.heartParticles) {
+            let dy = pt.hy + .28;
+            let dx = pt.hx;
+            let fade = 1;
+            if (pt.emberRate > 0) {
+              const fall = (t * pt.emberRate * .32 + pt.phase) % 1;
+              dy -= fall * 1.45;
+              dx += Math.sin(fall * 6 + pt.phase) * .16;
+              fade = Math.sin(fall * Math.PI) * .56;
+            }
+            const color = pt.outer ? th.heartOuter : th.heartInner;
+            const tw = (.7 + .3 * Math.sin(t * 3 + pt.phase)) * (1 + beat * 3.8);
+            push(cx + (dx * cr - pt.hz * sr) * pulse, l.y + dy * pulse,
+              l.z + (dx * sr + pt.hz * cr) * pulse,
+              color[0] * tw, color[1] * tw, color[2] * tw,
+              wishReveal * fade * (pt.outer ? .84 : .57),
+              pt.size * Math.max(.37, heartWidth / 2.25) * (1 + beat * 1.4), pt.type, pt.phase);
+          }
+        }
         const mask = this.wishMasks[l.compact ? 1 : 0] || [];
         const scatter = Math.pow(1 - wishReveal, 2) * .92;
         const grain = Math.max(.016, l.width * (l.compact ? .0072 : .0055));
@@ -4256,11 +4329,13 @@ window.AstralEngine = (function () {
           const v = pt.y * l.width + Math.sin(pt.phase) * scatter * .55;
           const tw = pt.glint ? .86 + .22 * Math.sin(t * 3.4 + pt.phase) : .86;
           const col = colors[pt.gold];
-          push(l.right + u * rightX, l.y + v, l.z + u * rightZ,
+          push(l.right + u, l.y + v, l.z,
             col[0] * tw, col[1] * tw, col[2] * tw, wishReveal * (1 - .62 * smoothstep(.60,1.0,wishReveal)) * (.2 + pt.coverage * (pt.glint ? .77 : .54)),
             grain * (pt.glint ? 1.24 : 1), 11, pt.phase);
         }
       }
+
+      this.wishCount = idx - this.wishFirst;
 
       // ---- 8. Physics Fireworks (Rockets + Sparks) & Crown Shockwave ----
       for (let i = 0; i < this.fireworkRockets.length; i++) {
@@ -4393,13 +4468,19 @@ window.AstralEngine = (function () {
 
       gl.bindVertexArray(this.particleVao);
 
-      // Pass 1B: Real-time mirrored ice-lake reflection of Tree, 2027, Wishes & Fireworks!
-      gl.uniform1f(this.uPart.uReflect, 1.0);
-      gl.drawArrays(gl.POINTS, 0, this.totalParticleCount);
-
-      // Pass 1C: Primary 3D Particles
-      gl.uniform1f(this.uPart.uReflect, 0.0);
-      gl.drawArrays(gl.POINTS, 0, this.totalParticleCount);
+      // Pass 1B: Real-time mirrored ice-lake reflection of Tree, Wishes & Fireworks!
+      const wishEnd = this.wishFirst + this.wishCount;
+      for (const reflect of [1.0, 0.0]) {
+        gl.uniform1f(this.uPart.uReflect, reflect);
+        gl.uniformMatrix4fv(this.uPart.uViewProj, false, this.viewProjMat);
+        gl.drawArrays(gl.POINTS, 0, this.wishFirst);
+        if (this.wishCount) {
+          gl.uniformMatrix4fv(this.uPart.uViewProj, false, this.wishViewProjMat);
+          gl.drawArrays(gl.POINTS, this.wishFirst, this.wishCount);
+          gl.uniformMatrix4fv(this.uPart.uViewProj, false, this.viewProjMat);
+        }
+        gl.drawArrays(gl.POINTS, wishEnd, this.totalParticleCount - wishEnd);
+      }
 
       gl.disable(gl.BLEND);
 
@@ -4965,5 +5046,5 @@ window.AstralEngine = (function () {
 })();
 
 </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a69580f3d88ab6a8',t:'MTc5NzE3MDUxNw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a69580f3d88ab6a8',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</body>
 </html>
